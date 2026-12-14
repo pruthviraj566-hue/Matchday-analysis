@@ -1,0 +1,7 @@
+libgtk-3-0
+libdbus-glib-1-2
+libxt6
+libx11-xcb1
+libasound2
+libnss3
+libxss1
