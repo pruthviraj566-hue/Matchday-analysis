@@ -5,3 +5,7 @@ libx11-xcb1
 libasound2
 libnss3
 libxss1
+libgbm1
+libegl1
+libgl1
+fonts-liberation
