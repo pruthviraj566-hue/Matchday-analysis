@@ -1,6 +1,7 @@
-import gc
 import io
-from datetime import date
+import subprocess
+import sys
+from datetime import datetime, date
 import pandas as pd
 import streamlit as st
 from bs4 import BeautifulSoup
@@ -56,35 +57,38 @@ COUNTRY_MAP = {
 }
 
 
-def block_heavy_assets(route):
-    """Block images, media, and fonts to drastically reduce RAM usage on Streamlit Cloud."""
-    if route.request.resource_type in {"image", "media", "font"}:
-        route.abort()
-    else:
-        route.continue_()
+@st.cache_resource
+def ensure_browser_installed() -> None:
+    """Ensure Camoufox / Playwright browser binaries exist on Streamlit Cloud."""
+    try:
+        subprocess.run(
+            [sys.executable, "-m", "camoufox", "fetch"],
+            check=False,
+            capture_output=True,
+        )
+    except Exception:
+        pass
 
 
 def scrape_weltfussball(target_date: str) -> pd.DataFrame:
     url = f"https://www.weltfussball.com/spiele-heute/dn{target_date}/"
 
+    # headless=True is required for cloud Linux environments
     with Camoucat(headless=True, canvas_noise=False) as browser:
         page = browser.new_page()
-        page.route("**/*", block_heavy_assets)
-        try:
-            page.goto(url, wait_until="domcontentloaded", timeout=30000)
-            page.wait_for_function(
-                "() => !document.title.toLowerCase().includes('moment') && document.title.length > 0",
-                timeout=25000,
-            )
-            page.wait_for_selector("div.match", timeout=15000)
+        page.goto(url, wait_until="domcontentloaded", timeout=30000)
 
-            for _ in range(6):
-                page.mouse.wheel(0, 1500)
-                page.wait_for_timeout(500)
+        page.wait_for_function(
+            "() => !document.title.toLowerCase().includes('moment') && document.title.length > 0",
+            timeout=25000,
+        )
+        page.wait_for_selector("div.match", timeout=15000)
 
-            html = page.content()
-        finally:
-            page.close()
+        for _ in range(6):
+            page.mouse.wheel(0, 1500)
+            page.wait_for_timeout(600)
+
+        html = page.content()
 
     soup = BeautifulSoup(html, "html.parser")
 
@@ -185,65 +189,62 @@ def scrape_livesoccertv(target_date: str) -> pd.DataFrame:
 
     with Camoucat(headless=True, canvas_noise=False) as browser:
         page = browser.new_page()
-        page.route("**/*", block_heavy_assets)
+        page.goto(url, wait_until="domcontentloaded", timeout=30000)
+
+        page.wait_for_function(
+            "() => !document.title.toLowerCase().includes('moment') && document.title.length > 0",
+            timeout=25000,
+        )
+        page.wait_for_selector("#_live", timeout=15000)
+
         try:
-            page.goto(url, wait_until="domcontentloaded", timeout=30000)
-            page.wait_for_function(
-                "() => !document.title.toLowerCase().includes('moment') && document.title.length > 0",
-                timeout=25000,
-            )
-            page.wait_for_selector("#_live", timeout=15000)
+            cookie_btn = page.locator(
+                "button:has-text('Accept'), button:has-text('Agree'), button:has-text('Consent')"
+            ).first
+            if cookie_btn.is_visible(timeout=2000):
+                cookie_btn.click()
+                page.wait_for_timeout(1000)
+        except Exception:
+            pass
 
-            try:
-                cookie_btn = page.locator(
-                    "button:has-text('Accept'), button:has-text('Agree'), button:has-text('Consent')"
-                ).first
-                if cookie_btn.is_visible(timeout=2000):
-                    cookie_btn.click()
-                    page.wait_for_timeout(1000)
-            except Exception:
-                pass
+        for _ in range(12):
+            page.mouse.wheel(0, 1500)
+            page.wait_for_timeout(300)
+        page.evaluate("window.scrollTo(0, 0)")
+        page.wait_for_timeout(500)
 
-            for _ in range(12):
-                page.mouse.wheel(0, 1500)
-                page.wait_for_timeout(300)
-            page.evaluate("window.scrollTo(0, 0)")
-            page.wait_for_timeout(500)
-
-            for _ in range(1, 12):
-                clicked = page.evaluate("""
-                    async () => {
-                        const root = document.querySelector("#_live") || document.body;
-                        const headers = Array.from(root.querySelectorAll("tr.sortable_comp, div.competition_row"));
-                        let count = 0;
-                        for (const hdr of headers) {
-                            const chevron = hdr.querySelector("span.comp_chevron");
-                            if (chevron && chevron.textContent.includes("▾")) {
-                                hdr.scrollIntoView({ block: "center" });
-                                hdr.click();
-                                count++;
-                                await new Promise(r => setTimeout(r, 250));
-                            }
+        for _ in range(1, 12):
+            clicked = page.evaluate("""
+                async () => {
+                    const root = document.querySelector("#_live") || document.body;
+                    const headers = Array.from(root.querySelectorAll("tr.sortable_comp, div.competition_row"));
+                    let count = 0;
+                    for (const hdr of headers) {
+                        const chevron = hdr.querySelector("span.comp_chevron");
+                        if (chevron && chevron.textContent.includes("▾")) {
+                            hdr.scrollIntoView({ block: "center" });
+                            hdr.click();
+                            count++;
+                            await new Promise(r => setTimeout(r, 250));
                         }
-                        return count;
                     }
-                """)
-                if clicked == 0:
-                    break
-                page.wait_for_timeout(3000)
+                    return count;
+                }
+            """)
+            if clicked == 0:
+                break
+            page.wait_for_timeout(3000)
 
-            try:
-                page.wait_for_load_state("networkidle", timeout=10000)
-            except Exception:
-                page.wait_for_timeout(3000)
+        try:
+            page.wait_for_load_state("networkidle", timeout=10000)
+        except Exception:
+            page.wait_for_timeout(3000)
 
-            for _ in range(15):
-                page.mouse.wheel(0, 1500)
-                page.wait_for_timeout(200)
+        for _ in range(15):
+            page.mouse.wheel(0, 1500)
+            page.wait_for_timeout(200)
 
-            html = page.content()
-        finally:
-            page.close()
+        html = page.content()
 
     soup = BeautifulSoup(html, "html.parser")
     live_root = soup.select_one("#_live") or soup
@@ -333,6 +334,7 @@ def scrape_livesoccertv(target_date: str) -> pd.DataFrame:
 
 
 def build_excel_bytes(df_welt: pd.DataFrame, df_lstv: pd.DataFrame) -> bytes:
+    """Create an in-memory Excel file with two sheets for Streamlit download."""
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
         df_welt.to_excel(writer, sheet_name="Weltfussball", index=False)
@@ -343,7 +345,7 @@ def build_excel_bytes(df_welt: pd.DataFrame, df_lstv: pd.DataFrame) -> bytes:
 
 # --- STREAMLIT UI ---
 st.title("⚽ Weltfussball & LiveSoccerTV Scraper")
-st.write("Select a date to scrape match schedules from both sources and download a 2-sheet Excel workbook.")
+st.write("Select a date to scrape match schedules from both sources.")
 
 col1, col2 = st.columns([1, 2])
 with col1:
@@ -351,6 +353,8 @@ with col1:
 target_date_str = selected_date.strftime("%Y-%m-%d")
 
 if st.button("Start Scraping", type="primary"):
+    ensure_browser_installed()
+
     with st.status(f"Scraping schedules for {target_date_str}...", expanded=True) as status:
         st.write("1/2 Scraping **Weltfussball**...")
         try:
@@ -360,9 +364,6 @@ if st.button("Start Scraping", type="primary"):
             st.error(f"Weltfussball error: {e}")
             df_welt = pd.DataFrame()
 
-        # Free memory before launching second browser instance
-        gc.collect()
-
         st.write("2/2 Scraping **LiveSoccerTV** (expanding all competition headers)...")
         try:
             df_lstv = scrape_livesoccertv(target_date_str)
@@ -371,9 +372,9 @@ if st.button("Start Scraping", type="primary"):
             st.error(f"LiveSoccerTV error: {e}")
             df_lstv = pd.DataFrame()
 
-        gc.collect()
         status.update(label="Scraping complete!", state="complete", expanded=False)
 
+    # Store results in session_state so clicking Download doesn't clear the page
     st.session_state["df_welt"] = df_welt
     st.session_state["df_lstv"] = df_lstv
     st.session_state["scraped_date"] = target_date_str
